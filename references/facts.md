@@ -71,6 +71,20 @@ old load balancers/WAFs that assume a single-packet ClientHello.
 | AWS ALB/NLB | opt-in: listener policy containing `-PQ-` | n/a (backend TLS uses the target's stack) |
 | AWS API Gateway (REST) | opt-in: `SecurityPolicy_*_PQ_2025_09` style policies | |
 | AWS S3, KMS, other service endpoints | hybrid PQ on, client must offer it | |
+| GCP Application / proxy Network Load Balancers | SSL policy `postQuantumKeyExchange`: `ENABLED` now; default phased in from Oct 2026 (`DEFERRED` opts out until Oct 2027, then no opt-out). Check the policy: the default was still rolling out on 2026-12-04 | frontend only; LB → backend classical [I] |
+| GCP Cloud Run, Firebase Hosting, Google APIs | hybrid PQ on: `*.run.app`, `*.web.app`, `storage.googleapis.com` negotiated X25519MLKEM768 [M 2026-12-04] | |
+| Azure Front Door | hybrid PQ (X25519MLKEM768, SecP256r1MLKEM768, SecP384r1MLKEM1024) via TLS key exchange policy, GA Nov 2026; `*.azurefd.net` negotiated X25519MLKEM768 [M] | client leg only; Front Door → origin is not covered |
+| Azure App Service / Functions (App Service plan) | platform-managed X25519MLKEM768 rollout for inbound TLS from Nov 2026, no config; progressive, so probe your hosts. Functions on Container Apps not included | |
+| Azure Application Gateway | no published PQ support found (2026-12-04): treat as classical until measured | |
+| Azure management and sign-in APIs | classical: `management.azure.com` negotiated ECDH, `login.microsoftonline.com` classical [M 2026-12-04] | |
+| Heroku | router hybrid PQ: `*.herokuapp.com` and Heroku's site negotiated X25519MLKEM768 [M 2026-12-04]; custom domains behind the router should match (probe them) | dyno-side TLS is your stack |
+| Railway | edge hybrid PQ: `*.up.railway.app` negotiated X25519MLKEM768 [M 2026-12-04] | TCP proxy (`RailwayTCPProxy`) passes TLS through: your stack decides |
+| Tailscale | control plane and DERP relays (TLS) negotiate X25519MLKEM768 [M 2026-12-04]; **data plane is WireGuard (X25519, no PSK): classical**, and users cannot set PSKs. Tailscale plans automatic PSK distribution, no date | n/a |
 | Fastly, Vercel, Netlify, GitHub Pages, others | measure with the probe | |
 
-Source for AWS rows: https://aws.amazon.com/security/post-quantum-cryptography/aws-pq-readiness-confidentiality/
+Sources: AWS https://aws.amazon.com/security/post-quantum-cryptography/aws-pq-readiness-confidentiality/ ·
+GCP https://docs.cloud.google.com/load-balancing/docs/post-quantum-tls ·
+Azure Front Door https://learn.microsoft.com/en-us/azure/frontdoor/tls-key-exchange-policy ·
+Azure App Service https://azure.github.io/AppService/2026/11/09/post-quantum-tls-app-service-azure-functions.html ·
+Tailscale https://tailscale.com/kb/1460/post-quantum-cryptography ·
+[M] rows: `scripts/pq-probe.sh` from one vantage point on 2026-12-04.
