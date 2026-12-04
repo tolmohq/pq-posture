@@ -117,13 +117,13 @@ for target in "$@"; do
     case "$alg" in rsaEncryption) key="RSA-$bits";; id-ecPublicKey) key="EC-${curve:-$bits}";; *) key="$alg";; esac
     iss=$(printf '%s\n' "$cert" | "$OPENSSL" x509 -noout -issuer -nameopt oneline 2>/dev/null | sed 's/^issuer=//')
   fi
-  # Only a failed probe has an error; a successful one may print certificate
-  # names that happen to match (e.g. alerts.example.com).
-  err=""
-  if [ -z "$cert" ]; then
-    err=$(printf '%s\n' "$mixed" | grep -iE 'alert|errno|BIO_lookup|connect:|timed out|didn.t find starttls' | head -1 | cut -c1-80)
-    [ -z "$err" ] && err="no handshake (closed, filtered or timeout)"
-  fi
+  # Match OpenSSL's own error lines only (":error:", "SSL alert number",
+  # "connect:errno="), never free text: a certificate name such as
+  # alerts.example.com must not read as an error, while a server that sends
+  # its certificate and then rejects us (e.g. it requires a client
+  # certificate) must still show why.
+  err=$(printf '%s\n' "$hello" | grep -E ':error:|SSL alert number|errno=|BIO_lookup|timed out|didn.t find starttls' | head -1 | cut -c1-80)
+  [ -z "$cert" ] && [ -z "$err" ] && err="no handshake (closed, filtered or timeout)"
 
   echo "$host:$port | $mode | $pq | ${neg:--} | $t12 | ${key:--} | ${iss:--} | ${err}"
 done
