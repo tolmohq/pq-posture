@@ -1,4 +1,4 @@
-# Reference facts (checked 2026-12-04)
+# Background reference (checked 2026-12-04)
 
 Re-check anything dated before quoting it in a report; cite the primary
 source with its date.

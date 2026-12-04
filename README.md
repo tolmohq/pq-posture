@@ -23,7 +23,7 @@ Then in Claude Code: `/pq-posture <your-org-slug>`. Prerequisites (signed-in `to
 - `SKILL.md`: the procedure.
 - `references/queries.md`: Cypher, SQL and proxy commands.
 - `references/providers.md`: checks per connected provider.
-- `references/facts.md`: quantum timeline, sizes, runtime and vendor defaults.
+- `references/background.md`: quantum timeline, sizes, runtime and vendor defaults.
 - `scripts/pq-probe.sh`: a light TLS/SMTP/SSH post-quantum probe (3 connections per target).
 
 Read-only: the skill makes no changes to your accounts.

@@ -23,7 +23,7 @@ vendor docs, assumption).
 Reference files (read when you reach the step that needs them):
 - [references/queries.md](references/queries.md): every Cypher, SQL and proxy command, verified.
 - [references/providers.md](references/providers.md): provider → checks table, verified/unverified.
-- [references/facts.md](references/facts.md): quantum date, sizes, runtime and vendor PQ defaults.
+- [references/background.md](references/background.md): quantum date, sizes, runtime and vendor PQ defaults.
 
 ## Prerequisites
 
@@ -111,7 +111,7 @@ owners:
 
 **Runtimes [M/I]**: OS OpenSSL and Go stdlib from SBOMs, Node/Java/Python
 versions from code search (`.nvmrc`, Dockerfile `FROM`). These decide
-whether your *clients* offer ML-KEM (facts.md → runtimes).
+whether your *clients* offer ML-KEM (background.md → runtimes).
 
 **Headline**: `Connections: P/T terminators pq_only (H/N hosts) · stored data S% symmetric · signing: R application keys with a rotation path, W waiting on ecosystem`.
 
@@ -175,7 +175,7 @@ algorithms, signing keys, VPN/SSH, mail):
 - **Mechanism and speed**: IaC (code search for the policy name; HCP
   Terraform/Pulumi workspaces) → hours; click-ops → days; vendor-controlled
   → their schedule. Image/runtime upgrade cadence (Renovate/Dependabot).
-- **What breaks**: larger ClientHello and signatures (facts.md → sizes):
+- **What breaks**: larger ClientHello and signatures (background.md → sizes):
   TLS-inspecting middleboxes, old LBs/WAFs, JWTs in cookies, header limits,
   DKIM TXT size. Note anything already constrained (e.g. FIPS-only or TLS
   1.3-only policies that drop old clients).
