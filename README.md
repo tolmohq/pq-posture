@@ -16,7 +16,7 @@ The output is a scorecard (one headline per question, each with how it was compu
 git clone https://github.com/tolmohq/pq-posture ~/.claude/skills/pq-posture
 ```
 
-Then in Claude Code: `/pq-posture <your-org-slug>`. Prerequisites (signed-in `tolmo` CLI, AWS CLI, OpenSSL ≥ 3.5, `dig`) are listed in [SKILL.md](SKILL.md).
+Then in Claude Code: `/pq-posture <your-org-slug>`. Prerequisites (signed-in `tolmo` CLI, OpenSSL ≥ 3.5, `dig`; the AWS CLI only for fallbacks) are listed in [SKILL.md](SKILL.md).
 
 ## Contents
 

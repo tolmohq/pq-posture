@@ -30,7 +30,7 @@ Reference files (read when you reach the step that needs them):
 | Need | Why | Check |
 |---|---|---|
 | `tolmo` CLI, signed in | all data access | `tolmo auth login`, `tolmo auth status`, `tolmo org list` |
-| AWS CLI v2 | `tolmo query -- aws ...` runs it locally; the backend injects read-only creds | `aws --version` |
+| AWS CLI v2 (fallbacks only) | `tolmo query -- aws ...` runs it locally; the backend injects read-only creds. Listener and API Gateway TLS policies come from the graph; the CLI is only needed for full SAML metadata, Route53 DNSSEC and live re-checks | `aws --version` |
 | OpenSSL ≥ 3.5 with ML-KEM | live TLS probe | `openssl list -kem-algorithms \| grep -i mlkem`. macOS: `brew install openssl@3`. Linux: Debian 13, Ubuntu 25.10+, current Amazon Linux 2023; or docker (`debian:trixie`) |
 | OpenSSH client ≥ 9.9 | SSH key-exchange check (`:ssh` mode) | `ssh -Q kex \| grep mlkem` |
 | `dig` | DKIM, MTA-STS, MX | Debian/Ubuntu: `dnsutils` |

@@ -51,19 +51,23 @@ are not TLS services: list them, do not probe.
 
 ## AWS edge (verified)
 
-TLS listeners (graph has no `SslPolicy`; read it through the proxy):
+TLS listeners and their policy (the graph carries `p_SslPolicy`, and
+`p_Certificates` as JSON, on HTTPS/TLS listeners):
 
 ```bash
-tolmo --org $ORG cypher --json --intent "List TLS/HTTPS listeners with account, region and LB ARN to read SslPolicy" \
-  "MATCH (l:GraphNode {resourceType:'ELBv2Listener'}) WHERE l.p_Protocol IN ['HTTPS','TLS'] RETURN DISTINCT l.accountId AS acct, l.region AS region, l.p_LoadBalancerArn AS arn"
+tolmo --org $ORG cypher --json --intent "List TLS/HTTPS listeners with their SslPolicy to check for PQ key exchange" \
+  "MATCH (l:GraphNode {resourceType:'ELBv2Listener'}) WHERE l.p_SslPolicy IS NOT NULL RETURN l.accountId AS acct, l.region AS region, l.p_LoadBalancerArn AS lb, l.p_Port AS port, l.p_Protocol AS proto, l.p_SslPolicy AS policy"
 ```
+PQ policies contain `-PQ-` (e.g. `ELBSecurityPolicy-TLS13-1-2-PQ-2025-09`,
+`...-FIPS-PQ-2025-09`).
+
+Fallback, only if the graph looks stale (a listener changed since the last
+crawl): read the live policy through the proxy. `--account` is required when
+several AWS integrations exist; take it from the node's `accountId`.
 ```bash
 tolmo --org $ORG query --account $ACCT -- aws elbv2 describe-listeners --region $REGION \
   --load-balancer-arn $ARN --query 'Listeners[?SslPolicy].[Port,Protocol,SslPolicy]' --output text
 ```
-`--account` is required when several AWS integrations exist; take it from
-the node's `accountId`. PQ policies contain `-PQ-` (e.g.
-`ELBSecurityPolicy-TLS13-1-2-PQ-2025-09`, `...-FIPS-PQ-2025-09`).
 
 Non-TLS listeners (SSH, raw TCP passthrough, plaintext):
 
@@ -88,14 +92,23 @@ plaintext) and `OriginSslProtocols.Items`. Viewer side prefers hybrid PQ by
 default; AWS lists CloudFront → origin PQ as "coming soon" (checked
 2026-12-04), so mark the origin leg classical **[I]**.
 
-API Gateway custom domains:
+API Gateway custom domains (**unverified**: the query has not yet run against
+an org with API Gateway; `APIGatewayRestAPI` nodes also carry
+`p_SecurityPolicy`):
 
+```bash
+tolmo --org $ORG cypher --json --intent "List API Gateway custom domains and their TLS security policy" \
+  "MATCH (d:GraphNode {resourceType:'APIGatewayDomainName'}) RETURN d.accountId AS acct, d.region AS region, d.p_DomainName AS domain, d.p_SecurityPolicy AS policy, d.p_EndpointConfiguration AS endpoint, d.p_DomainNameStatus AS status"
+```
+REST PQ policies look like `SecurityPolicy_TLS13_1_2_PQ_2025_09` /
+`..._1_3_..._PQ_2025_09` (verify the exact name in the response).
+
+Fallback through the proxy (live values, or HTTP/WebSocket APIs if the graph
+has none):
 ```bash
 tolmo --org $ORG query --account $ACCT -- aws apigateway get-domain-names --region $REGION --query 'items[].[domainName,securityPolicy]' --output text
 tolmo --org $ORG query --account $ACCT -- aws apigatewayv2 get-domain-names --region $REGION --query 'Items[].[DomainName,DomainNameConfigurations[0].SecurityPolicy]' --output text
 ```
-REST PQ policies look like `SecurityPolicy_TLS13_1_2_PQ_2025_09` /
-`..._1_3_..._PQ_2025_09` (verify the exact name in the response).
 
 ## Stored data (verified)
 

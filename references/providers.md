@@ -13,10 +13,10 @@ Exact commands for verified rows are in [queries.md](queries.md).
 
 | Provider | Q | Check | Source | Status |
 |---|---|---|---|---|
-| aws | 1 | ALB/NLB `SslPolicy` (`-PQ-` = hybrid PQ) | graph `ELBv2Listener` → `query -- aws elbv2 describe-listeners` | verified |
+| aws | 1 | ALB/NLB `SslPolicy` (`-PQ-` = hybrid PQ) | graph `ELBv2Listener.p_SslPolicy` (fallback: `query -- aws elbv2 describe-listeners`) | verified |
 | aws | 1,2 | Listener protocol/port counts: SSH (22), TCP passthrough, plaintext HTTP | graph `ELBv2Listener` | verified |
 | aws | 1,2 | CloudFront viewer cert, origin protocol policy and `OriginSslProtocols` | graph `CloudFrontDistribution` | verified |
-| aws | 1 | API Gateway custom domain `securityPolicy` | `query -- aws apigateway/apigatewayv2 get-domain-names` | verified (empty in test org) |
+| aws | 1 | API Gateway custom domain `securityPolicy` | graph `APIGatewayDomainName.p_SecurityPolicy` (fallback: `query -- aws apigateway/apigatewayv2 get-domain-names`) | unverified (no API Gateway in test org) |
 | aws | 1 | KMS key spec/usage/state; asymmetric key purpose | graph `KMSKey` | verified |
 | aws | 1 | S3/EBS/RDS at-rest encryption | graph `S3Bucket`, `EBSVolume`, `RDSInstance`, `RDSCluster` | verified |
 | aws | 1,4 | ACM cert key algorithms and attachment | graph `ACMCertificate` | verified |
