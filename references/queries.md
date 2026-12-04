@@ -10,6 +10,10 @@ engine rejects `any()`/`all()` (use list comprehensions with `size()`), and
 the SQL proxy rejects regex operators (`~*`, `SIMILAR TO`): use `ILIKE ANY`.
 Nested AWS fields (`p_Origins`, `p_AliasTarget`, `p_BucketEncryption`, ...)
 come back as JSON strings: parse them client-side.
+The Cypher proxy appends `LIMIT 1000` to a query that has no `LIMIT`. For an
+inventory that can exceed it (hosts, listeners, certificates), count first,
+then page with a stable order: `... ORDER BY d.p_fqdn SKIP 0 LIMIT 1000`,
+`SKIP 1000`, ... until a page comes back short.
 
 Status: **verified** = run against a live org on 2026-12-04; **unverified** =
 documented provider API, not yet run through `tolmo`.
@@ -31,8 +35,13 @@ Host list. `tolmo domains list --json` returns apex summaries (paged at 50)
 and `Endpoint` nodes carry no host, so use `Domain` nodes:
 
 ```bash
+tolmo --org $ORG cypher --intent "Count current resolved hostnames to decide whether to page the host list" \
+  "MATCH (d:GraphNode {resourceType:'Domain'}) WHERE d.p_lifecycle_status='current' AND d.p_dns_status='resolved' RETURN count(d) AS hosts"
+```
+
+```bash
 tolmo --org $ORG cypher --json --intent "List current resolved hostnames to probe for PQ TLS" \
-  "MATCH (d:GraphNode {resourceType:'Domain'}) WHERE d.p_lifecycle_status='current' AND d.p_dns_status='resolved' RETURN d.p_fqdn AS fqdn, d.p_cname AS cname, d.p_web_status AS web, d.p_tls_not_after AS tlsNotAfter, d.p_environment AS env"
+  "MATCH (d:GraphNode {resourceType:'Domain'}) WHERE d.p_lifecycle_status='current' AND d.p_dns_status='resolved' RETURN d.p_fqdn AS fqdn, d.p_cname AS cname, d.p_web_status AS web, d.p_tls_not_after AS tlsNotAfter, d.p_environment AS env ORDER BY fqdn SKIP 0 LIMIT 1000"
 ```
 SQL equivalent: `tolmo --org $ORG sql "SELECT fqdn, cname, dns_status, web_status FROM domains WHERE lifecycle_status='current' AND dns_status='resolved'"`.
 
@@ -40,12 +49,18 @@ Group hosts by **terminator** (who terminates TLS) from DNS evidence:
 
 ```bash
 tolmo --org $ORG cypher --json --intent "Group hosts by TLS terminator using CNAME, Route53 alias, Cloudflare proxy flag and LB evidence" \
-  "MATCH (d:GraphNode {resourceType:'Domain'}) WHERE d.p_lifecycle_status='current' AND d.p_dns_status='resolved' OPTIONAL MATCH (d)-[:GRAPH_EDGE {type:'DOMAIN_EVIDENCE'}]-(r:GraphNode) WHERE r.resourceType IN ['Route53RecordSet','CloudflareDNSRecord','LoadBalancer','CloudFrontDistribution'] RETURN d.p_fqdn AS fqdn, d.p_cname AS cname, collect(DISTINCT r.resourceType) AS ev, collect(DISTINCT r.p_proxied) AS cfProxied, collect(DISTINCT r.p_AliasTarget) AS r53Alias, collect(DISTINCT r.p_DNSName) AS lbDns"
+  "MATCH (d:GraphNode {resourceType:'Domain'}) WHERE d.p_lifecycle_status='current' AND d.p_dns_status='resolved' OPTIONAL MATCH (d)-[:GRAPH_EDGE {type:'DOMAIN_EVIDENCE'}]-(r:GraphNode) WHERE r.resourceType IN ['Route53RecordSet','CloudflareDNSRecord','LoadBalancer','CloudFrontDistribution'] RETURN d.p_fqdn AS fqdn, d.p_cname AS cname, collect(DISTINCT r.resourceType) AS ev, collect(DISTINCT r.p_proxied) AS cfProxied, collect(DISTINCT r.p_AliasTarget) AS r53Alias, collect(DISTINCT r.p_DNSName) AS lbDns ORDER BY fqdn SKIP 0 LIMIT 1000"
 ```
 Terminator key, in order: `cloudflare-proxy` if any `cfProxied` is true;
 the Route53 alias `DNSName` (CloudFront distribution or LB); the LB DNS name;
-the CNAME's registrable domain (`pages.dev`, `fastly.net`, a SaaS vendor);
-otherwise resolve the host (`dig +short A`) and group by address owner.
+the full CNAME target (`site.pages.dev`, `d123.cloudfront.net`); otherwise
+the resolved address (`dig +short A`). Never group by cloud or address owner:
+two load balancers in one account carry different policies. Collapse a
+vendor's CNAME targets into one terminator only when the vendor applies one
+TLS configuration to every customer (a shared CDN edge), and say so in the
+report. When unsure whether two hosts share TLS settings, probe both: a
+host's result stands for the others in its group only if they truly share
+the terminator.
 Hosts with NS delegation and no web service (callback sinks, name servers)
 are not TLS services: list them, do not probe.
 
@@ -79,7 +94,7 @@ tolmo --org $ORG cypher --intent "Count listeners by protocol and port to find S
 tolmo --org $ORG cypher --intent "Get DNS names of load balancers that expose port 22 for an SSH KEX check" \
   "MATCH (l:GraphNode {resourceType:'ELBv2Listener'}) WHERE l.p_Port=22 MATCH (lb:GraphNode) WHERE lb.resourceKey=l.p_LoadBalancerArn RETURN lb.p_DNSName AS dns"
 ```
-Then `scripts/pq-probe.sh <dns>:22:ssh`.
+Then `bash "$PROBE" <dns>:22:ssh` (`$PROBE` is set in SKILL.md).
 
 CloudFront viewer cert and the CDN → origin leg:
 

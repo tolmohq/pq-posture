@@ -17,7 +17,8 @@
 #              classical key exchange there (no PQ in TLS 1.2). "-" for ssh.
 #   cert_key   leaf certificate key (tls/smtp) or host key type (ssh). Only ONE certificate is
 #              seen: a server with dual RSA/ECDSA certs shows the one picked for our offer.
-#   Handshakes per TLS target: pq-only, mixed (also yields the cert), TLS 1.2.
+#   Handshakes per TLS target: pq-only, mixed (yields the cert), TLS 1.2 (yields the cert when
+#   the server has no TLS 1.3).
 #
 # Run from a network without TLS inspection (corporate proxies/middleboxes re-terminate TLS and
 # change the result). Outbound port 25 is blocked on many home, office and cloud networks.
@@ -98,10 +99,15 @@ for target in "$@"; do
 
   pq=$(hs "$host" "$port" "$mode" -tls1_3 -groups X25519MLKEM768 | established)
   mixed=$(hs "$host" "$port" "$mode" -tls1_3 -groups X25519MLKEM768:X25519:P-256 -showcerts)
-  neg=$(printf '%s\n' "$mixed" | group)
-  t12=$(hs "$host" "$port" "$mode" -tls1_2 | established)
+  legacy=$(hs "$host" "$port" "$mode" -tls1_2 -showcerts)
+  t12=$(printf '%s\n' "$legacy" | established)
 
-  cert=$(printf '%s\n' "$mixed" | awk '/-----BEGIN CERTIFICATE-----/{f=1} f{print} /-----END CERTIFICATE-----/{exit}')
+  # A TLS 1.2-only server fails the TLS 1.3 attempt: take its group and
+  # certificate from the TLS 1.2 handshake instead.
+  hello=$mixed
+  printf '%s\n' "$mixed" | grep -q -- '-----BEGIN CERTIFICATE-----' || hello=$legacy
+  neg=$(printf '%s\n' "$hello" | group)
+  cert=$(printf '%s\n' "$hello" | awk '/-----BEGIN CERTIFICATE-----/{f=1} f{print} /-----END CERTIFICATE-----/{exit}')
   key="-"; iss="-"
   if [ -n "$cert" ]; then
     txt=$(printf '%s\n' "$cert" | "$OPENSSL" x509 -noout -text 2>/dev/null)
@@ -111,8 +117,13 @@ for target in "$@"; do
     case "$alg" in rsaEncryption) key="RSA-$bits";; id-ecPublicKey) key="EC-${curve:-$bits}";; *) key="$alg";; esac
     iss=$(printf '%s\n' "$cert" | "$OPENSSL" x509 -noout -issuer -nameopt oneline 2>/dev/null | sed 's/^issuer=//')
   fi
-  err=$(printf '%s\n' "$mixed" | grep -iE 'alert|errno|BIO_lookup|connect:|timed out|didn.t find starttls' | head -1 | cut -c1-80)
-  [ -z "$cert" ] && [ -z "$err" ] && err="no handshake (closed, filtered or timeout)"
+  # Only a failed probe has an error; a successful one may print certificate
+  # names that happen to match (e.g. alerts.example.com).
+  err=""
+  if [ -z "$cert" ]; then
+    err=$(printf '%s\n' "$mixed" | grep -iE 'alert|errno|BIO_lookup|connect:|timed out|didn.t find starttls' | head -1 | cut -c1-80)
+    [ -z "$err" ] && err="no handshake (closed, filtered or timeout)"
+  fi
 
   echo "$host:$port | $mode | $pq | ${neg:--} | $t12 | ${key:--} | ${iss:--} | ${err}"
 done

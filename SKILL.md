@@ -25,6 +25,12 @@ Reference files (read when you reach the step that needs them):
 - [references/providers.md](references/providers.md): provider → checks table, verified/unverified.
 - [references/background.md](references/background.md): quantum date, sizes, runtime and vendor PQ defaults.
 
+Paths like `scripts/pq-probe.sh` are relative to **this skill's directory**
+(the folder holding this SKILL.md, e.g. `~/.claude/skills/pq-posture/`), not
+to your working directory. Set `PROBE=<skill dir>/scripts/pq-probe.sh` once
+and call the script by that absolute path; keep `hosts.txt` and evidence in
+the working directory.
+
 ## Prerequisites
 
 | Need | Why | Check |
@@ -83,7 +89,7 @@ list; note it under "Not covered".
 1. Build the host list from `Domain` nodes and group hosts by **terminator**
    (queries.md → *Hosts and terminators*).
 2. Probe one host per terminator, plus each host with no known terminator:
-   `xargs bash scripts/pq-probe.sh < hosts.txt` (xargs also splits lines in
+   `xargs bash "$PROBE" < hosts.txt` (xargs also splits lines in
    zsh). Add `host:22:ssh` for SSH listeners and `mx-host:25:smtp` for your
    inbound mail servers if you run them.
 3. Read each terminator's policy: ALB/NLB `SslPolicy`, CloudFront, API
