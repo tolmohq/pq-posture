@@ -117,12 +117,12 @@ for target in "$@"; do
     case "$alg" in rsaEncryption) key="RSA-$bits";; id-ecPublicKey) key="EC-${curve:-$bits}";; *) key="$alg";; esac
     iss=$(printf '%s\n' "$cert" | "$OPENSSL" x509 -noout -issuer -nameopt oneline 2>/dev/null | sed 's/^issuer=//')
   fi
-  # Match OpenSSL's own error lines only (":error:", "SSL alert number",
-  # "connect:errno="), never free text: a certificate name such as
-  # alerts.example.com must not read as an error, while a server that sends
-  # its certificate and then rejects us (e.g. it requires a client
-  # certificate) must still show why.
-  err=$(printf '%s\n' "$hello" | grep -E ':error:|SSL alert number|errno=|BIO_lookup|timed out|didn.t find starttls' | head -1 | cut -c1-80)
+  # Match OpenSSL's own error lines only (":error:", "SSL alert number", a
+  # non-zero "errno=": s_client ends a clean session with errno=0), never free
+  # text: a certificate name such as alerts.example.com must not read as an
+  # error, while a server that sends its certificate and then rejects us
+  # (e.g. it requires a client certificate) must still show why.
+  err=$(printf '%s\n' "$hello" | grep -E ':error:|SSL alert number|errno=[1-9]|BIO_lookup|timed out|didn.t find starttls' | head -1 | cut -c1-80)
   [ -z "$cert" ] && [ -z "$err" ] && err="no handshake (closed, filtered or timeout)"
 
   echo "$host:$port | $mode | $pq | ${neg:--} | $t12 | ${key:--} | ${iss:--} | ${err}"
