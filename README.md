@@ -8,6 +8,8 @@ A Claude Code skill that runs a post-quantum cryptography (PQC) posture review o
 4. **Trust anchors**: which long-lived signing keys and roots would be expensive to replace?
 5. **Time to swap cost**: how fast can you change each layer, what breaks, what do your customers need to adjust, and can you roll back?
 
+Most answers come straight from the crypto facts Tolmo writes on your graph: TLS policies classified for post-quantum key exchange on AWS, GCP, Azure and Cloudflare, Tolmo's own TLS handshake with each of your domains, and certificate, key, SAML and DNSSEC algorithms. A few live handshakes fill the gaps.
+
 The output is a scorecard (one headline per question, each with how it was computed), evidence labelled measured or inferred, the impact on your customers, and an action list.
 
 ## Install

@@ -15,8 +15,59 @@ inventory that can exceed it (hosts, listeners, certificates), count first,
 then page with a stable order: `... ORDER BY d.p_fqdn SKIP 0 LIMIT 1000`,
 `SKIP 1000`, ... until a page comes back short.
 
-Status: **verified** = run against a live org on 2026-12-04; **unverified** =
-documented provider API, not yet run through `tolmo`.
+Status: **verified** = run against a live org (2026-12-04/05); **unverified** =
+graph fact or provider API not yet seen on a live org: run it, and if it
+returns nothing, fall back to the proxy command next to it.
+
+## Crypto graph facts (read these first)
+
+Tolmo writes the crypto facts this review needs on the graph nodes, in one
+vocabulary across providers, so most questions are one Cypher query and need
+no proxy call or AWS CLI:
+
+| Family | Props (`n.p_<name>`) | Meaning |
+|---|---|---|
+| TLS endpoint | `tls_source`, `tls_checked_at`, `tls_min_version`, `tls_version`, `tls_cipher`, `tls_group`, `tls_pq_kex`, `tls_fips`, `tls_terminator` | `tls_pq_kex` = hybrid ML-KEM key exchange offered (config) or negotiated (measured) |
+| Key / certificate | `<role>_key_alg`, `_key_size`, `_key_param`, `_key_pq_safe`, `_sig_alg`, `_not_after`, `_issuer`, `_source` | role prefix: `key_` (the node is a key or cert), `cert_` (cert it serves or signs with), `dnssec_` (zone KSK), `dkim_` |
+| Key sets | `<role>_count`, `_key_algs`, `_min_rsa_bits`, `_all_pq_safe`, `_min_not_after` | several keys of one role (SAML rollover, App Gateway certs) |
+| DNSSEC | `dnssec_status` (`active`/`pending`/`disabled`/`error`) | per zone |
+
+Rules: **absent = unknown**, never "no" (test `IS NULL` for unknown; a
+written `false` is a known negative). `<family>_source` says how Tolmo knows:
+`measured` (Tolmo's own handshake, with `_checked_at`), `config` (read from
+the provider's configuration, fresh as of the node's last crawl), or
+`derived`. Label `measured` facts **[M]**; label `config` facts **[M]** too
+(they are an API reading), but say a policy describes what the server
+*offers*, not what a client gets.
+
+Which nodes carry what (the facts appear after each integration's next
+crawl; a node type with no facts yet means "not crawled since", not "no"):
+
+| Node | Facts | Status |
+|---|---|---|
+| `Domain` | measured `tls_version/cipher/group/pq_kex` + `cert_*` of the served leaf, from Tolmo's HTTPS check | verified |
+| `ELBv2Listener` | `tls_*` config from `SslPolicy` (+ `tls_terminator` `alb`/`nlb`); edge `USES_CERTIFICATE` → `ACMCertificate` | verified |
+| `ACMCertificate` | `key_*` (algorithm, size, signature, expiry, issuer) | verified |
+| `SAMLProvider` | `cert_*` of the signing certificate + `cert_` set aggregates | verified |
+| `Route53HostedZone` | `dnssec_status`, `dnssec_*` (active KSK) | verified |
+| `APIGatewayDomainName`, `APIGatewayRestAPI` | `tls_*` config from `SecurityPolicy` | unverified |
+| `CloudflareZone` | `tls_min_version`, `tls_pq_kex`, `ssl_mode`, `tls13_mode`, `origin_pq_mode`, `dnssec_*` | unverified |
+| `GCPTargetProxy`, `GCPSslPolicy` | `tls_*` config (`postQuantumKeyExchange`, min version, FIPS); terminator `gcp-lb` | unverified |
+| `GCPServiceAccountKey`, `GCPKMSCryptoKey(Version)`, `GCPCertificate`, `GCPSslCertificate` | `key_*` | unverified |
+| `AzureResource` | App Gateway, Front Door (incl. `tls_pq_kex`), App Service: `tls_*`; Storage, SQL, Cosmos DB, Redis, Event Hubs, Service Bus: `tls_min_version`; Key Vault keys: `key_*` | unverified |
+
+```bash
+tolmo --org $ORG cypher --intent "Inventory which node types carry crypto facts in this org" \
+  "MATCH (n:GraphNode) WHERE n.p_tls_source IS NOT NULL OR n.p_key_source IS NOT NULL OR n.p_cert_source IS NOT NULL OR n.p_dnssec_source IS NOT NULL OR n.p_dkim_source IS NOT NULL RETURN n.resourceType AS t, count(n.p_tls_source) AS tls, count(n.p_key_source) AS key, count(n.p_cert_source) AS cert, count(n.p_dnssec_source) AS dnssec, count(n.p_dkim_source) AS dkim"
+```
+```bash
+tolmo --org $ORG cypher --intent "Count TLS endpoints by PQ key exchange, minimum version and terminator across every provider" \
+  "MATCH (n:GraphNode) WHERE n.p_tls_source IS NOT NULL RETURN n.resourceType AS t, n.p_tls_source AS src, n.p_tls_terminator AS term, n.p_tls_pq_kex AS pq, n.p_tls_min_version AS minv, count(*) AS c ORDER BY t, c DESC"
+```
+```bash
+tolmo --org $ORG cypher --intent "Count keys and certificates by algorithm and PQ safety across every provider" \
+  "MATCH (n:GraphNode) WHERE n.p_key_source IS NOT NULL OR n.p_cert_source IS NOT NULL RETURN n.resourceType AS t, coalesce(n.p_key_alg, n.p_cert_key_alg) AS alg, coalesce(n.p_key_size, n.p_cert_key_size) AS bits, coalesce(n.p_key_pq_safe, n.p_cert_key_pq_safe) AS pqSafe, count(*) AS c ORDER BY t, c DESC"
+```
 
 ## Discovery (verified)
 
@@ -40,9 +91,21 @@ tolmo --org $ORG cypher --intent "Count current resolved hostnames to decide whe
 ```
 
 ```bash
-tolmo --org $ORG cypher --json --intent "List current resolved hostnames to probe for PQ TLS" \
-  "MATCH (d:GraphNode {resourceType:'Domain'}) WHERE d.p_lifecycle_status='current' AND d.p_dns_status='resolved' RETURN d.p_fqdn AS fqdn, d.p_cname AS cname, d.p_web_status AS web, d.p_tls_not_after AS tlsNotAfter, d.p_environment AS env ORDER BY fqdn SKIP 0 LIMIT 1000"
+tolmo --org $ORG cypher --json --intent "List current resolved hostnames with Tolmo's measured TLS facts" \
+  "MATCH (d:GraphNode {resourceType:'Domain'}) WHERE d.p_lifecycle_status='current' AND d.p_dns_status='resolved' RETURN d.p_fqdn AS fqdn, d.p_cname AS cname, d.p_web_status AS web, d.p_environment AS env, d.p_tls_version AS tlsVer, d.p_tls_group AS grp, d.p_tls_pq_kex AS pq, d.p_tls_checked_at AS checked, d.p_cert_key_alg AS certAlg, d.p_cert_key_size AS certBits, d.p_cert_issuer AS issuer, d.p_cert_not_after AS certNotAfter ORDER BY fqdn SKIP 0 LIMIT 1000"
 ```
+These facts come from Tolmo's own HTTPS check of each host, so you do not
+need to probe hosts that have them. `pq = false` means a client offering
+`X25519MLKEM768` first (as browsers and Go do) got a classical group. Probe
+only the gaps with `scripts/pq-probe.sh`:
+- hosts with `web` `reachable` but no `pq` (the HTTPS check failed
+  certificate verification or ended on another host after a redirect),
+- hosts that are not websites (`web` `unreachable`): TLS tunnels, relays,
+  mail and SSH endpoints; their load balancer listener usually has config
+  facts (below),
+- the minimum TLS version (`Domain` has no `tls_min_version` yet: the probe's
+  `tls12` column answers it),
+- vendor APIs you call (they are not your `Domain` nodes).
 SQL equivalent: `tolmo --org $ORG sql "SELECT fqdn, cname, dns_status, web_status FROM domains WHERE lifecycle_status='current' AND dns_status='resolved'"`.
 
 Group hosts by **terminator** (who terminates TLS) from DNS evidence:
@@ -66,15 +129,16 @@ are not TLS services: list them, do not probe.
 
 ## AWS edge (verified)
 
-TLS listeners and their policy (the graph carries `p_SslPolicy`, and
-`p_Certificates` as JSON, on HTTPS/TLS listeners):
+TLS listeners with their policy classified (`tls_pq_kex`, `tls_min_version`,
+`tls_fips`, `tls_terminator` `alb`/`nlb`), the load balancer and certificate:
 
 ```bash
-tolmo --org $ORG cypher --json --intent "List TLS/HTTPS listeners with their SslPolicy to check for PQ key exchange" \
-  "MATCH (l:GraphNode {resourceType:'ELBv2Listener'}) WHERE l.p_SslPolicy IS NOT NULL RETURN l.accountId AS acct, l.region AS region, l.p_LoadBalancerArn AS lb, l.p_Port AS port, l.p_Protocol AS proto, l.p_SslPolicy AS policy"
+tolmo --org $ORG cypher --json --intent "List TLS/HTTPS listeners with PQ key exchange, minimum TLS and certificate key" \
+  "MATCH (l:GraphNode {resourceType:'ELBv2Listener'}) WHERE l.p_tls_source IS NOT NULL OPTIONAL MATCH (l)-[:GRAPH_EDGE {type:'ATTACHED_TO'}]->(lb:GraphNode) OPTIONAL MATCH (l)-[:GRAPH_EDGE {type:'USES_CERTIFICATE'}]->(c:GraphNode) RETURN l.accountId AS acct, lb.p_LoadBalancerName AS lb, lb.p_DNSName AS dns, l.p_Port AS port, l.p_Protocol AS proto, l.p_SslPolicy AS policy, l.p_tls_terminator AS term, l.p_tls_pq_kex AS pq, l.p_tls_min_version AS minv, l.p_tls_fips AS fips, collect(DISTINCT c.p_key_alg + '-' + toString(c.p_key_size)) AS certKeys"
 ```
-PQ policies contain `-PQ-` (e.g. `ELBSecurityPolicy-TLS13-1-2-PQ-2025-09`,
-`...-FIPS-PQ-2025-09`).
+A listener with `p_SslPolicy` but no `tls_pq_kex` has a policy name Tolmo's
+classifier does not know yet: read the name (PQ policies contain `-PQ-`, e.g.
+`ELBSecurityPolicy-TLS13-1-2-PQ-2025-09`, `...-FIPS-PQ-2025-09`).
 
 Fallback, only if the graph looks stale (a listener changed since the last
 crawl): read the live policy through the proxy. `--account` is required when
@@ -107,16 +171,14 @@ plaintext) and `OriginSslProtocols.Items`. Viewer side prefers hybrid PQ by
 default; AWS lists CloudFront → origin PQ as "coming soon" (checked
 2026-12-04), so mark the origin leg classical **[I]**.
 
-API Gateway custom domains (**unverified**: the query has not yet run against
-an org with API Gateway; `APIGatewayRestAPI` nodes also carry
-`p_SecurityPolicy`):
+API Gateway custom domains and REST APIs (**unverified**: not yet run
+against an org with API Gateway). Edge-optimized endpoints terminate on
+CloudFront (`tls_terminator` `cloudfront`, no PQ fact):
 
 ```bash
-tolmo --org $ORG cypher --json --intent "List API Gateway custom domains and their TLS security policy" \
-  "MATCH (d:GraphNode {resourceType:'APIGatewayDomainName'}) RETURN d.accountId AS acct, d.region AS region, d.p_DomainName AS domain, d.p_SecurityPolicy AS policy, d.p_EndpointConfiguration AS endpoint, d.p_DomainNameStatus AS status"
+tolmo --org $ORG cypher --json --intent "List API Gateway custom domains and REST APIs with their classified TLS policy" \
+  "MATCH (d:GraphNode) WHERE d.resourceType IN ['APIGatewayDomainName','APIGatewayRestAPI'] RETURN d.resourceType AS t, d.accountId AS acct, d.region AS region, coalesce(d.p_DomainName, d.p_Name) AS name, d.p_SecurityPolicy AS policy, d.p_tls_terminator AS term, d.p_tls_pq_kex AS pq, d.p_tls_min_version AS minv"
 ```
-REST PQ policies look like `SecurityPolicy_TLS13_1_2_PQ_2025_09` /
-`..._1_3_..._PQ_2025_09` (verify the exact name in the response).
 
 Fallback through the proxy (live values, or HTTP/WebSocket APIs if the graph
 has none):
@@ -144,8 +206,8 @@ DynamoDB is always encrypted at rest (AWS-owned key if no `SSEDescription`).
 ## Certificates and signing keys (verified)
 
 ```bash
-tolmo --org $ORG cypher --intent "List ACM certificate key algorithms, type and what uses them" \
-  "MATCH (n:GraphNode {resourceType:'ACMCertificate'}) RETURN n.p_DomainName AS name, n.p_KeyAlgorithm AS alg, n.p_Type AS type, n.p_NotAfter AS notAfter, n.p_InUseBy AS inUse"
+tolmo --org $ORG cypher --intent "List ACM certificate keys, signature, expiry and what uses them" \
+  "MATCH (n:GraphNode {resourceType:'ACMCertificate'}) RETURN n.p_DomainName AS name, n.p_key_alg AS alg, n.p_key_size AS bits, n.p_key_sig_alg AS sig, n.p_key_pq_safe AS pqSafe, n.p_key_issuer AS issuer, n.p_key_not_after AS notAfter, n.p_Type AS type, n.p_InUseBy AS inUse"
 ```
 ```bash
 tolmo --org $ORG cypher --intent "List EC2 key pair types (SSH trust anchors)" \
@@ -156,11 +218,12 @@ tolmo --org $ORG cypher --intent "List IAM OIDC issuers your AWS accounts trust"
   "MATCH (n:GraphNode {resourceType:'IAMOIDCProvider'}) RETURN n.p_Url AS url, n.accountId AS acct"
 ```
 ```bash
-tolmo --org $ORG cypher --intent "List SAML providers, expiry and account" \
-  "MATCH (n:GraphNode {resourceType:'SAMLProvider'}) RETURN n.resourceKey AS arn, n.accountId AS acct, n.p_ValidUntil AS validUntil"
+tolmo --org $ORG cypher --intent "List SAML providers with their signing certificate key, expiry and rollover count" \
+  "MATCH (n:GraphNode) WHERE n.resourceType IN ['SAMLProvider','GCPWorkloadIdentityProvider'] AND n.p_cert_source IS NOT NULL RETURN n.resourceType AS t, n.resourceKey AS id, n.accountId AS acct, n.p_cert_key_alg AS alg, n.p_cert_key_size AS bits, n.p_cert_key_pq_safe AS pqSafe, n.p_cert_not_after AS notAfter, n.p_cert_count AS certs, n.p_cert_min_not_after AS firstExpiry"
 ```
-The graph truncates `p_SAMLMetadataDocument` to 500 chars; read the full
-metadata through the proxy and inspect the signing certificate:
+Fallback when a provider has no `cert_*` yet (not crawled since): read the
+full metadata through the proxy (the graph truncates
+`p_SAMLMetadataDocument`):
 ```bash
 tolmo --org $ORG query --account $ACCT -- aws iam get-saml-provider --saml-provider-arn $ARN \
   --query SAMLMetadataDocument --output text > saml-$ACCT.xml
@@ -174,14 +237,24 @@ tolmo --org $ORG cypher --intent "Find DKIM selectors in DNS records (mail signi
 `dig +short TXT <selector>._domainkey.<domain>` → `k=rsa` / `k=ed25519`.
 CNAME selectors are vendor-managed keys (inherited).
 ```bash
-tolmo --org $ORG cypher --intent "List public Route53 zones to check DNSSEC" \
-  "MATCH (z:GraphNode {resourceType:'Route53HostedZone'}) RETURN z.p_Name AS name, z.p_Id AS id, z.accountId AS acct, z.p_Config AS cfg"
-tolmo --org $ORG query --account $ACCT -- aws route53 get-dnssec --hosted-zone-id $ZONE_ID --query 'Status.ServeSignature' --output text
+tolmo --org $ORG cypher --intent "DNSSEC status and KSK algorithm of every Route53 and Cloudflare zone" \
+  "MATCH (z:GraphNode) WHERE z.resourceType IN ['Route53HostedZone','CloudflareZone'] RETURN z.resourceType AS t, coalesce(z.p_Name, z.p_name) AS zone, z.accountId AS acct, z.p_dnssec_status AS dnssec, z.p_dnssec_key_alg AS kskAlg, z.p_dnssec_key_size AS kskBits, z.p_dnssec_sig_alg AS sigAlg"
 ```
+`dnssec` absent = unknown (zone not crawled since, or a private zone):
+fall back to
+`tolmo --org $ORG query --account $ACCT -- aws route53 get-dnssec --hosted-zone-id $ZONE_ID --query 'Status.ServeSignature' --output text`.
 
-## Cloudflare (verified)
+## Cloudflare (graph facts unverified; proxy verified)
 
-The proxy accepts only `/client/v4/...` paths. Zone ids come from the graph:
+Graph first:
+```bash
+tolmo --org $ORG cypher --intent "Cloudflare zone TLS minimum, TLS 1.3, SSL mode, PQ to origin and DNSSEC" \
+  "MATCH (z:GraphNode {resourceType:'CloudflareZone'}) RETURN z.p_name AS zone, z.p_tls_min_version AS minv, z.p_tls_pq_kex AS pqEdge, z.p_tls13_mode AS tls13, z.p_ssl_mode AS ssl, z.p_origin_pq_mode AS originPq, z.p_dnssec_status AS dnssec"
+```
+`pqEdge` is true when TLS 1.3 is on: Cloudflare's edge then negotiates
+hybrid ML-KEM with clients that offer it. If the columns are empty (zone not
+crawled since), read the settings through the proxy. It accepts only
+`/client/v4/...` paths; zone ids come from the graph:
 ```bash
 tolmo --org $ORG cypher --json --intent "Get Cloudflare zone ids to read TLS and PQ-to-origin settings" \
   "MATCH (z:GraphNode {resourceType:'CloudflareZone'}) RETURN z.p_zoneId AS id, z.p_name AS name"
@@ -197,7 +270,20 @@ tolmo --org $ORG query cloudflare /client/v4/zones/$ZID/dnssec
 `preferred`, or `off`. A zone outside the connected account returns "does
 not belong to configured account".
 
-## GCP (verified; 403 "API has not been used ... or it is disabled" means nothing is there)
+## GCP (graph facts unverified; proxy verified)
+
+Graph first: load-balancer TLS and key facts.
+```bash
+tolmo --org $ORG cypher --intent "GCP load balancer proxies and SSL policies with PQ key exchange and minimum TLS" \
+  "MATCH (n:GraphNode) WHERE n.resourceType IN ['GCPTargetProxy','GCPSslPolicy'] RETURN n.resourceType AS t, n.p_name AS name, n.p_proxyKind AS kind, n.p_tls_pq_kex AS pq, n.p_tls_min_version AS minv, n.p_tls_fips AS fips"
+```
+```bash
+tolmo --org $ORG cypher --intent "GCP service-account keys, KMS keys and certificates by algorithm and expiry" \
+  "MATCH (n:GraphNode) WHERE n.resourceType IN ['GCPServiceAccountKey','GCPKMSCryptoKey','GCPKMSCryptoKeyVersion','GCPCertificate','GCPSslCertificate'] RETURN n.resourceType AS t, n.p_key_alg AS alg, n.p_key_size AS bits, n.p_key_pq_safe AS pqSafe, n.p_key_not_after AS notAfter, count(*) AS c ORDER BY t"
+```
+A GCP project with almost no nodes usually has the Cloud Asset API disabled.
+The proxy (403 "API has not been used ... or it is disabled" means nothing
+is there either):
 
 ```bash
 tolmo --org $ORG cypher --intent "Get GCP project ids" "MATCH (p:GraphNode {resourceType:'GCPProject'}) RETURN p.p_projectId AS pid"
@@ -207,6 +293,25 @@ tolmo --org $ORG query gcp "/cloudkms.googleapis.com/v1/projects/$P/locations/-/
 tolmo --org $ORG query gcp "/compute.googleapis.com/compute/v1/projects/$P/global/sslPolicies"
 ```
 `USER_MANAGED` keys with `validBeforeTime` 9999-12-31 are long-lived anchors.
+
+## Azure (graph facts unverified)
+
+The Azure crawler stores every resource as `AzureResource` (`p_type` holds
+the ARM type) and writes the facts below from its properties:
+```bash
+tolmo --org $ORG cypher --intent "Azure TLS facts by resource type: PQ key exchange, minimum TLS, terminator" \
+  "MATCH (n:GraphNode {resourceType:'AzureResource'}) WHERE n.p_tls_source IS NOT NULL RETURN toLower(n.p_type) AS type, n.p_tls_terminator AS term, n.p_tls_pq_kex AS pq, n.p_tls_min_version AS minv, count(*) AS c ORDER BY type"
+```
+```bash
+tolmo --org $ORG cypher --intent "Azure Key Vault keys and App Gateway certificates by algorithm" \
+  "MATCH (n:GraphNode {resourceType:'AzureResource'}) WHERE n.p_key_source IS NOT NULL OR n.p_cert_source IS NOT NULL RETURN toLower(n.p_type) AS type, coalesce(n.p_key_alg, n.p_cert_key_algs) AS alg, coalesce(n.p_key_pq_safe, n.p_cert_all_pq_safe) AS pqSafe, count(*) AS c"
+```
+Front Door Standard/Premium custom domains carry `tls_pq_kex` (from the TLS
+group policy). App Gateway predefined policies are classical (`false`).
+Storage, SQL, Cosmos DB, Redis, Event Hubs and Service Bus carry only
+`tls_min_version`: their PQ support is the platform's (background.md).
+Key Vault certificate details and Entra ID app credentials need permissions
+the integration does not ask for: list them under "Not covered".
 
 ## Code and dependencies (verified)
 

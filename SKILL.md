@@ -36,7 +36,7 @@ the working directory.
 | Need | Why | Check |
 |---|---|---|
 | `tolmo` CLI, signed in | all data access | `tolmo auth login`, `tolmo auth status`, `tolmo org list` |
-| AWS CLI v2 (fallbacks only) | `tolmo query -- aws ...` runs it locally; the backend injects read-only creds. Listener and API Gateway TLS policies come from the graph; the CLI is only needed for full SAML metadata, Route53 DNSSEC and live re-checks | `aws --version` |
+| AWS CLI v2 (fallbacks only) | `tolmo query -- aws ...` runs it locally; the backend injects read-only creds. TLS policies, certificates, SAML signing certs and DNSSEC come from the graph's crypto facts; the CLI is only for nodes not crawled since and live re-checks | `aws --version` |
 | OpenSSL ≥ 3.5 with ML-KEM | live TLS probe | `openssl list -kem-algorithms \| grep -i mlkem`. macOS: `brew install openssl@3`. Linux: Debian 13, Ubuntu 25.10+, current Amazon Linux 2023; or docker (`debian:trixie`) |
 | OpenSSH client ≥ 9.9 | SSH key-exchange check (`:ssh` mode) | `ssh -Q kex \| grep mlkem` |
 | `dig` | DKIM, MTA-STS, MX | Debian/Ubuntu: `dnsutils` |
@@ -85,16 +85,26 @@ list; note it under "Not covered".
 
 ## 1. Crypto inventory: what do your connections, stored data and signing keys actually use?
 
+Start with the crypto graph facts (queries.md → *Crypto graph facts*): run
+the inventory query to see which node types carry `tls_*`, `key_*`,
+`cert_*` and `dnssec_*` in your org, then the two cross-provider counts.
+They answer most of this step without a probe or a proxy call.
+
 **Connections [M]**
-1. Build the host list from `Domain` nodes and group hosts by **terminator**
-   (queries.md → *Hosts and terminators*).
-2. Probe one host per terminator, plus each host with no known terminator:
-   `xargs bash "$PROBE" < hosts.txt` (xargs also splits lines in
-   zsh). Add `host:22:ssh` for SSH listeners and `mx-host:25:smtp` for your
-   inbound mail servers if you run them.
-3. Read each terminator's policy: ALB/NLB `SslPolicy`, CloudFront, API
-   Gateway, Cloudflare zone settings (queries.md). A policy explains the
-   probe result and tells you the fix.
+1. Build the host list from `Domain` nodes with their measured TLS facts and
+   group hosts by **terminator** (queries.md → *Hosts and terminators*).
+   Tolmo already handshook every reachable host: `tls_pq_kex` is the answer
+   for those.
+2. Probe only the gaps (queries.md lists them: hosts with no facts, non-web
+   TLS endpoints such as tunnels, minimum TLS version, vendor APIs), one host
+   per terminator: `xargs bash "$PROBE" < hosts.txt` (xargs also splits lines
+   in zsh). Add `host:22:ssh` for SSH listeners and `mx-host:25:smtp` for
+   your inbound mail servers if you run them.
+3. Read each terminator's classified policy from the graph: ALB/NLB
+   listeners, API Gateway, CloudFront, Cloudflare zones, GCP proxies, Azure
+   App Gateway / Front Door / App Service (queries.md). A policy explains the
+   probe result and tells you the fix. A non-web endpoint (a TLS tunnel
+   behind an NLB) is often visible only through its listener's policy.
 4. Probe the vendor APIs your services call (list from step 3).
 
 **Stored data [M]**: KMS keys by spec/usage/state, S3/EBS/RDS encryption
@@ -105,12 +115,14 @@ separate (non-PQ) problem: list them, do not count them as PQ gaps.
 
 **Signing keys [M/I]**: split into two groups, because they have different
 owners:
-- **TLS server authentication** (ACM and probed certificates): vendor/CA
-  gated. No public CA issues ML-DSA certificates yet; report the algorithm
+- **TLS server authentication** (ACM, GCP and Azure certificates' `key_*`,
+  the served leaf's `cert_*` on `Domain`): vendor/CA gated. No public CA issues ML-DSA certificates yet; report the algorithm
   mix and that it waits on the CA/browser ecosystem.
-- **Application signing keys** you control: KMS `SIGN_VERIFY` keys, JWT
-  signing (SBOM + code search), SAML/OIDC issuers you run, GCP SA keys,
-  EC2/SSH keys, DKIM, DNSSEC, image signing. For each: algorithm, and
+- **Application signing keys** you control: KMS `SIGN_VERIFY` keys, Azure
+  Key Vault and GCP KMS keys (`key_*`), JWT signing (SBOM + code search),
+  SAML signing certificates (`cert_*` on `SAMLProvider`), OIDC issuers you
+  run, GCP SA keys (`key_*`), EC2/SSH keys, DKIM, DNSSEC (`dnssec_*`), image
+  signing. For each: algorithm, and
   whether a **rotation path exists** (multi-key JWKS, KMS key versions,
   overlapping DKIM selectors) or the swap **waits on the ecosystem**
   (verifiers don't accept ML-DSA yet).
