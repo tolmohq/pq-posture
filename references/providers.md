@@ -3,9 +3,10 @@
 Run a row only if the provider shows up in `tolmo --org $ORG integration list`
 (graph data) or `tolmo --org $ORG query list` (live proxy). Provider names
 are the ones `tolmo integration providers` prints. **verified** = run through
-`tolmo` against a live org on 2026-12-04; **unverified** = documented
+`tolmo` against a live org on 2026-12-04/06; **unverified** = documented
 provider API or graph fact not yet seen on a live org: try it, and if it
 returns nothing, use the fallback or record the gap instead of guessing.
+**gap** = known missing today, fix in flight (noted inline).
 Graph facts (`tls_*`, `key_*`, `cert_*`, `dnssec_*`) come first: they are
 one Cypher query per question (queries.md → *Crypto graph facts*).
 
@@ -34,12 +35,13 @@ Exact commands for verified rows are in [queries.md](queries.md).
 | cloudflare | 1,2,4 | Same, live | `query cloudflare /client/v4/zones/$ZID/settings/...`, `cache/origin_post_quantum_encryption`, `dnssec` | verified |
 | cloudflare | 4 | DKIM selectors | graph `CloudflareDNSRecord` | verified |
 | cloudflare | 2 | Tunnels / WARP (PQ by default on recent connectors) | `/client/v4/accounts/$ACCT/cfd_tunnel` | unverified |
-| gcp | 1 | Load balancer proxies and SSL policies: `postQuantumKeyExchange`, minimum TLS, FIPS | graph `GCPTargetProxy`, `GCPSslPolicy` `tls_*` | unverified |
-| gcp | 1,4 | Service-account keys, Cloud KMS keys, certificates | graph `GCPServiceAccountKey`, `GCPKMSCryptoKey(Version)`, `GCPCertificate`, `GCPSslCertificate` `key_*` | unverified |
-| gcp | 4 | Workload Identity SAML providers: signing certificate | graph `GCPWorkloadIdentityProvider` `cert_*` | unverified |
+| gcp | 1 | Load balancer proxies and SSL policies: `postQuantumKeyExchange`, minimum TLS, FIPS | graph `GCPTargetProxy`, `GCPSslPolicy` `tls_*` | verified |
+| gcp | 1,4 | Service-account keys, Cloud KMS keys, certificates | graph `GCPServiceAccountKey`, `GCPKMSCryptoKey(Version)`, `GCPCertificate` `key_*` | verified |
+| gcp | 1,4 | `GCPSslCertificate` `key_*` | graph (PEM not yet parsed today — known gap, fix in flight on sibling branch `feature/pq-gcp-azure-gaps`) | gap |
+| gcp | 4 | Workload Identity SAML providers: signing certificate | graph `GCPWorkloadIdentityProvider` `cert_*` | verified |
 | gcp | 1,4 | Same, live (SA keys, KMS, SSL policies) | `query gcp /iam.googleapis.com/...`, `/cloudkms.googleapis.com/...`, `/compute.googleapis.com/.../sslPolicies` (403 = API off) | verified |
-| azure | 1 | App Gateway policy, Front Door (classic and Standard/Premium, incl. PQ), App Service: `tls_*`; Storage, SQL, Cosmos DB, Redis, Event Hubs, Service Bus: minimum TLS | graph `AzureResource` `tls_*` | unverified |
-| azure | 1,4 | Key Vault keys (`kty`, size, curve); App Gateway uploaded certificates | graph `AzureResource` `key_*` / `cert_*` | unverified |
+| azure | 1 | App Gateway policy, Front Door (classic and Standard/Premium, incl. PQ), App Service: `tls_*`; Storage, SQL, Cosmos DB, Redis, Event Hubs, Service Bus: minimum TLS | graph `AzureResource` `tls_*` (flattened top-level; not in `p_properties`) | verified |
+| azure | 1,4 | Key Vault keys (`kty`, size, curve); App Gateway uploaded certificates | graph `AzureResource` `key_*` / `cert_*` (top-level) | verified |
 | azure | 4 | Key Vault certificate details | needs the Key Vault Reader data-plane role (not requested by the integration) | not covered |
 | azure | 4 | App registrations' federated credentials (issuers trusted) | `query azure` (Graph API) | unverified |
 | digitalocean, ovh | 1 | Load balancer TLS settings, certificates | graph / `query` | unverified |

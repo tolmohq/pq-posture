@@ -8,6 +8,10 @@ Graph conventions: every node is `:GraphNode`; filter on `resourceType`; read
 provider fields as `n.p_<Field>`; edges are `:GRAPH_EDGE {type:'...'}`. The
 engine rejects `any()`/`all()` (use list comprehensions with `size()`), and
 the SQL proxy rejects regex operators (`~*`, `SIMILAR TO`): use `ILIKE ANY`.
+Every graphfact is stored with the `p_` prefix on the node. `tolmo cypher`
+rewrites a bare `n.tls_pq_kex` to `n.p_tls_pq_kex` for readability, but the
+raw property names are `p_tls_*`, `p_key_*`, `p_cert_*`, `p_dnssec_*`,
+`p_dkim_*` — use them in the queries below so they also work outside the CLI.
 Nested AWS fields (`p_Origins`, `p_AliasTarget`, `p_BucketEncryption`, ...)
 come back as JSON strings: parse them client-side.
 The Cypher proxy appends `LIMIT 1000` to a query that has no `LIMIT`. For an
@@ -32,8 +36,15 @@ no proxy call or AWS CLI:
 | Key sets | `<role>_count`, `_key_algs`, `_min_rsa_bits`, `_all_pq_safe`, `_min_not_after` | several keys of one role (SAML rollover, App Gateway certs) |
 | DNSSEC | `dnssec_status` (`active`/`pending`/`disabled`/`error`) | per zone |
 
-Rules: **absent = unknown**, never "no" (test `IS NULL` for unknown; a
-written `false` is a known negative). `<family>_source` says how Tolmo knows:
+Rules: use `<family>_source` as the **coverage** signal — `p_tls_source`
+present means Tolmo has TLS facts for this node; `p_key_source` and
+`p_cert_source` likewise. Never gate completeness on `p_tls_pq_kex IS NOT
+NULL`: it is a **positive-only** fact, set to `true` only when Tolmo has
+confirmed PQ key exchange is on. Absent `p_tls_pq_kex` on a node that has a
+`p_tls_source` means **not enabled** (today this is most GCP SSL policies
+and most Azure TLS configs: PQ is opt-in or not yet offered), not "unknown".
+For other facts, absent on a node with no `*_source` is unknown.
+`<family>_source` says how Tolmo knows:
 `measured` (Tolmo's own handshake, with `_checked_at`), `config` (read from
 the provider's configuration, fresh as of the node's last crawl), or
 `derived`. Label `measured` facts **[M]**; label `config` facts **[M]** too
@@ -52,9 +63,9 @@ crawl; a node type with no facts yet means "not crawled since", not "no"):
 | `Route53HostedZone` | `dnssec_status`, `dnssec_*` (active KSK) | verified |
 | `APIGatewayDomainName`, `APIGatewayRestAPI` | `tls_*` config from `SecurityPolicy` | unverified |
 | `CloudflareZone` | `tls_min_version`, `tls_pq_kex`, `ssl_mode`, `tls13_mode`, `origin_pq_mode`, `dnssec_*` | unverified |
-| `GCPTargetProxy`, `GCPSslPolicy` | `tls_*` config (`postQuantumKeyExchange`, min version, FIPS); terminator `gcp-lb` | unverified |
-| `GCPServiceAccountKey`, `GCPKMSCryptoKey(Version)`, `GCPCertificate`, `GCPSslCertificate` | `key_*` | unverified |
-| `AzureResource` | App Gateway, Front Door (incl. `tls_pq_kex`), App Service: `tls_*`; Storage, SQL, Cosmos DB, Redis, Event Hubs, Service Bus: `tls_min_version`; Key Vault keys: `key_*` | unverified |
+| `GCPTargetProxy`, `GCPSslPolicy` | `tls_*` config (`postQuantumKeyExchange`, min version, FIPS); terminator `gcp-lb` | verified |
+| `GCPServiceAccountKey`, `GCPKMSCryptoKey(Version)`, `GCPCertificate`, `GCPSslCertificate` | `key_*` | verified (`GCPSslCertificate` `key_*` is a known gap today — PEM not yet parsed; fix in flight on sibling branch `feature/pq-gcp-azure-gaps`) |
+| `AzureResource` | App Gateway, Front Door (incl. `tls_pq_kex`), App Service: `tls_*` (flattened, top-level `p_tls_*`, not inside `p_properties`); Storage, SQL, Cosmos DB, Redis, Event Hubs, Service Bus: `tls_min_version`; Key Vault keys: `key_*` | verified |
 
 ```bash
 tolmo --org $ORG cypher --intent "Inventory which node types carry crypto facts in this org" \
@@ -294,10 +305,20 @@ tolmo --org $ORG query gcp "/compute.googleapis.com/compute/v1/projects/$P/globa
 ```
 `USER_MANAGED` keys with `validBeforeTime` 9999-12-31 are long-lived anchors.
 
-## Azure (graph facts unverified)
+## Azure (verified)
 
 The Azure crawler stores every resource as `AzureResource` (`p_type` holds
-the ARM type) and writes the facts below from its properties:
+the ARM type). TLS and key facts are **flattened to top-level `p_tls_*` /
+`p_key_*` / `p_cert_*`** on the node; do not open `p_properties` for them.
+Before concluding a fact is missing, inventory what Azure resources the org
+actually has — "no TLS facts for App Gateway" usually means "no App Gateway
+in this subscription", not a transformer bug:
+
+```bash
+tolmo --org $ORG cypher --intent "Inventory Azure resources by ARM type" \
+  "MATCH (n:GraphNode {resourceType:'AzureResource'}) RETURN toLower(n.p_type) AS type, count(n) AS c ORDER BY c DESC"
+```
+Then the TLS and key rollups:
 ```bash
 tolmo --org $ORG cypher --intent "Azure TLS facts by resource type: PQ key exchange, minimum TLS, terminator" \
   "MATCH (n:GraphNode {resourceType:'AzureResource'}) WHERE n.p_tls_source IS NOT NULL RETURN toLower(n.p_type) AS type, n.p_tls_terminator AS term, n.p_tls_pq_kex AS pq, n.p_tls_min_version AS minv, count(*) AS c ORDER BY type"
