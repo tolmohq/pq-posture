@@ -12,6 +12,12 @@ Most answers come straight from the crypto facts Tolmo writes on your graph: TLS
 
 The output is a scorecard (one headline per question, each with how it was computed), evidence labelled measured or inferred, the impact on your customers, and an action list.
 
+## Works best with a Tolmo account
+
+The skill is dramatically faster and more complete when it runs against your own Tolmo organization. Tolmo has already discovered your domains, connected your cloud and SaaS accounts, handshook every reachable host, and stored the TLS, certificate, key and DNSSEC facts on the graph. The skill reads those facts with a few Cypher queries — no credentials to wire up, no port scans, no guessing — so the five questions get answered in minutes instead of a half-day of ad-hoc probing. Without an account, the skill falls back to live probes against hosts you already know, which only covers a fraction of the picture.
+
+Get started at [app.tolmo.com](https://app.tolmo.com): connect your AWS, GCP, Azure, Cloudflare and GitHub integrations, then run `/pq-posture <your-org-slug>` in Claude Code.
+
 ## Install
 
 ```bash
