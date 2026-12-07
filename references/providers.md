@@ -12,40 +12,41 @@ one Cypher query per question (queries.md → *Crypto graph facts*).
 
 Exact commands for verified rows are in [queries.md](queries.md).
 
-## Cloud and edge
+## Cloud and edge — Node → fact-key matrix
 
-| Provider | Q | Check | Source | Status |
-|---|---|---|---|---|
-| tolmo domain inventory | 1 | Measured TLS of every reachable host: version, group, `tls_pq_kex`, served certificate key | graph `Domain` `tls_*` / `cert_*` (probe only the gaps) | verified |
-| aws | 1 | ALB/NLB policy classified: `tls_pq_kex`, `tls_min_version`, `tls_fips`, terminator; certificate via `USES_CERTIFICATE` | graph `ELBv2Listener` facts (fallback: `query -- aws elbv2 describe-listeners`) | verified |
-| aws | 1,2 | Listener protocol/port counts: SSH (22), TCP passthrough, plaintext HTTP | graph `ELBv2Listener` | verified |
-| aws | 1,2 | CloudFront viewer cert, origin protocol policy and `OriginSslProtocols` | graph `CloudFrontDistribution` | verified |
-| aws | 1 | API Gateway custom domains and REST APIs: classified `SecurityPolicy` | graph `APIGatewayDomainName`/`APIGatewayRestAPI` `tls_*` (fallback: `query -- aws apigateway/apigatewayv2 get-domain-names`) | unverified (no API Gateway in test org) |
-| aws | 1 | KMS key spec/usage/state; asymmetric key purpose | graph `KMSKey` | verified |
-| aws | 1 | S3/EBS/RDS at-rest encryption | graph `S3Bucket`, `EBSVolume`, `RDSInstance`, `RDSCluster` | verified |
-| aws | 1,4 | ACM certificate key, signature, expiry, issuer | graph `ACMCertificate` `key_*` | verified |
-| aws | 4 | IAM OIDC providers (issuers your accounts trust) | graph `IAMOIDCProvider.p_Url` | verified |
-| aws | 4 | SAML providers: signing certificate key, expiry, rollover | graph `SAMLProvider` `cert_*` (fallback: `query -- aws iam get-saml-provider`) | verified |
-| aws | 4 | EC2 key pairs (`rsa`/`ed25519`) | graph `KeyPair.p_KeyType` | verified |
-| aws | 4 | Route53 DNSSEC status and KSK; DKIM selectors | graph `Route53HostedZone` `dnssec_*`, `Route53RecordSet` (fallback: `query -- aws route53 get-dnssec`) | verified |
-| aws | 4 | IAM Roles Anywhere trust anchors, ACM Private CA | `query -- aws rolesanywhere list-trust-anchors`, `acm-pca list-certificate-authorities` | unverified |
-| aws | 2 | Site-to-site VPN (IKE proposals), Client VPN | `query -- aws ec2 describe-vpn-connections` | unverified |
-| aws | 1 | Transfer Family SFTP / SSH policy | `query -- aws transfer list-servers` → `SecurityPolicyName` | unverified |
-| cloudflare | 1,2,4 | Zone minimum TLS, TLS 1.3 (edge PQ), SSL mode, PQ to origin, DNSSEC | graph `CloudflareZone` facts | unverified (facts land on the next crawl) |
-| cloudflare | 1,2,4 | Same, live | `query cloudflare /client/v4/zones/$ZID/settings/...`, `cache/origin_post_quantum_encryption`, `dnssec` | verified |
-| cloudflare | 4 | DKIM selectors | graph `CloudflareDNSRecord` | verified |
-| cloudflare | 2 | Tunnels / WARP (PQ by default on recent connectors) | `/client/v4/accounts/$ACCT/cfd_tunnel` | unverified |
-| gcp | 1 | Load balancer proxies and SSL policies: `postQuantumKeyExchange`, minimum TLS, FIPS | graph `GCPTargetProxy`, `GCPSslPolicy` `tls_*` | verified |
-| gcp | 1,4 | Service-account keys, Cloud KMS keys, certificates | graph `GCPServiceAccountKey`, `GCPKMSCryptoKey(Version)`, `GCPCertificate` `key_*` | verified |
-| gcp | 1,4 | `GCPSslCertificate` `key_*` | graph (PEM not yet parsed today — known gap, fix in flight on sibling branch `feature/pq-gcp-azure-gaps`) | gap |
-| gcp | 4 | Workload Identity SAML providers: signing certificate | graph `GCPWorkloadIdentityProvider` `cert_*` | verified |
-| gcp | 1,4 | Same, live (SA keys, KMS, SSL policies) | `query gcp /iam.googleapis.com/...`, `/cloudkms.googleapis.com/...`, `/compute.googleapis.com/.../sslPolicies` (403 = API off) | verified |
-| azure | 1 | App Gateway policy, Front Door (classic and Standard/Premium, incl. PQ), App Service: `tls_*`; Storage, SQL, Cosmos DB, Redis, Event Hubs, Service Bus: minimum TLS | graph `AzureResource` `tls_*` (flattened top-level; not in `p_properties`) | verified |
-| azure | 1,4 | Key Vault keys (`kty`, size, curve); App Gateway uploaded certificates | graph `AzureResource` `key_*` / `cert_*` (top-level) | verified |
-| azure | 4 | Key Vault certificate details | needs the Key Vault Reader data-plane role (not requested by the integration) | not covered |
-| azure | 4 | App registrations' federated credentials (issuers trusted) | `query azure` (Graph API) | unverified |
-| digitalocean, ovh | 1 | Load balancer TLS settings, certificates | graph / `query` | unverified |
-| k8s | 1,4 | Ingress TLS secrets and controller TLS config (`ssl-ciphers`, `ssl-ecdh-curve`), cert-manager `Issuer`/`ClusterIssuer` key algorithm, service-mesh mTLS roots | graph | unverified |
+What each resource type carries today and how Tolmo got it. `measured` =
+Tolmo's handshake or DNS lookup; `config` = read from the provider API;
+`derived` = inherited (wildcard sibling) or vendor default. See queries.md
+→ *Fact provenance* for the full vocabulary; the Cypher for each row is in
+queries.md as well.
+
+| Node | Fact keys | Provenance today |
+|---|---|---|
+| `Domain` | `p_tls_*`, `p_cert_*` | `measured` (Tolmo's HTTPS check); `derived` on wildcard siblings with `p_tls_inherited_from=<siblingFQDN>` (#10302); apex handshake captured even behind a 2xx redirect (#10306) |
+| `ACMCertificate` | `p_key_*` | `measured` (ACM API) |
+| `ELBv2Listener` | `p_tls_*` | `config` (SslPolicy classified; terminator `alb`/`nlb`) |
+| `APIGatewayDomainName`, `APIGatewayRestAPI` | `p_tls_*` | `config` (SecurityPolicy) |
+| `CloudFrontDistribution` | `p_ViewerCertificate`, `p_OriginSslProtocols`, `p_Origins` | native AWS props (parse `OriginProtocolPolicy`, `OriginSslProtocols.Items`) |
+| `KMSKey` | `p_KeySpec`, `p_KeyUsage`, `p_KeyState`, `p_KeyManager` | native AWS props, always present |
+| `KeyPair` | `p_KeyType` | native |
+| `IAMOIDCProvider` | `p_Url` | native (identifies the trusted issuer) |
+| `SAMLProvider` | `p_cert_*` | `measured` (parsed from SAML metadata) |
+| `Route53HostedZone` | `p_dnssec_*` | `measured` |
+| `CloudflareZone` | `p_tls_*`, `p_dnssec_*` (incl. `tls13_mode`, `ssl_mode`, `origin_pq_mode`) | `config` |
+| `GCPSslPolicy`, `GCPTargetProxy` | `p_tls_*` | `config` (TargetProxy only when `terminatesTLS(kind)`) |
+| `GCPSslCertificate` | `p_key_*` | `derived` for Google-MANAGED (RSA 2048, PQ-unsafe) — #10301; `measured` for SELF-MANAGED when PEM parses |
+| `GCPServiceAccountKey`, `GCPKMSCryptoKeyVersion`, `GCPCertificate` | `p_key_*` | `measured` / `config` |
+| `GCPWorkloadIdentityProvider` | `p_cert_*` | `measured` |
+| `AzureResource` | `p_tls_*`, `p_key_*`, `p_cert_*` — **flattened top-level**, not inside `p_properties` | `config`; App Gateway / Front Door Std-Prem / App Service / Storage / SQL / Cosmos / Redis / Event Hubs / Service Bus / Key Vault keys — limited to kinds the transformer covers |
+
+Non-table reads still worth running per provider:
+
+- **aws** — listener protocol/port counts (SSH 22, raw TCP, plaintext HTTP); S3/EBS/RDS at-rest encryption; IAM Roles Anywhere trust anchors and ACM Private CA (`query -- aws rolesanywhere list-trust-anchors`, `acm-pca list-certificate-authorities`); site-to-site and Client VPN IKE proposals; Transfer Family SFTP/SSH `SecurityPolicyName`.
+- **cloudflare** — live settings fallback through `query cloudflare /client/v4/zones/$ZID/settings/...`, `cache/origin_post_quantum_encryption`, `dnssec`; Tunnels/WARP via `/accounts/$ACCT/cfd_tunnel`.
+- **gcp** — live SA keys, KMS, SSL policies via `query gcp /iam.googleapis.com/...`, `/cloudkms.googleapis.com/...`, `/compute.googleapis.com/.../sslPolicies` (403 = API disabled).
+- **azure** — Key Vault certificate details need the Key Vault Reader data-plane role (not requested by the integration); App registration federated credentials via `query azure` Graph API.
+- **digitalocean**, **ovh** — load balancer TLS and certificates via graph / proxy (unverified).
+- **k8s** — Ingress TLS secrets, controller `ssl-ciphers`/`ssl-ecdh-curve`, cert-manager `Issuer`/`ClusterIssuer` key alg, service-mesh mTLS roots (unverified).
 
 ## Hosting platforms
 
@@ -89,3 +90,10 @@ Exact commands for verified rows are in [queries.md](queries.md).
 |---|---|---|---|
 | tailscale | 2,4 | WireGuard tunnels: Noise IK with X25519 is classical; check whether PSKs are in use (Tailscale does not expose one) and the vendor's PQ roadmap | unverified |
 | jamf, kandji, intune, workspace-one, crowdstrike, sentinelone, mde, sophos, carbon-black | 1 | OS and browser versions on the fleet → whether laptops offer ML-KEM (current Chrome/Edge/Firefox do; Apple OS 26 system networking does; check each vendor's notes for others) | unverified |
+
+## Known residual gaps
+
+- Apex 2xx-reachable fact loss on redirects — fixed by #10306 (apex handshake captured regardless of redirect, redirect targets promoted to domain candidates); rolling in as crawls catch up.
+- `web_status=skipped_wildcard` observability not yet renamed in reports.
+- Azure App Gateway / SQL / Front Door coverage depends on those ARM kinds existing in the subscription — inventory first (queries.md → *Azure*) before concluding a fact is missing.
+- Application signing keys (JWT, cosign, GitHub App private keys) still read from SBOM + GitHub code search, not graph-facted yet.

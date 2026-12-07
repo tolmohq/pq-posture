@@ -1,5 +1,48 @@
 # Queries for the PQ posture review
 
+Facts first, probes second. Tolmo stores TLS, key, certificate, DNSSEC and
+DKIM facts on the graph nodes, so each of the five PQ questions is a single
+Cypher query against those facts. Probes become a verification step, run only
+when a question needs a `measured` value and the graph says `derived` or the
+fact is absent.
+
+| # | Question | Direct answer (facts first) |
+|---|---|---|
+| 1 | Crypto inventory | *Crypto graph facts* → the per-node-type rollups cover `tls_*`, `key_*`, `cert_*`, `dnssec_*`, `dkim_*` for every provider in one query |
+| 2 | Recordable surface | *Hosts and terminators* + *AWS edge* (CloudFront `OriginSslProtocols`, listener protocol counts) + Cloudflare `origin_pq_mode` — each read is a graph fact |
+| 3 | Inherited crypto | *Vendors and existing findings* + `tls_terminator` on every TLS node classifies a flow as self-fixable vs vendor-waits |
+| 4 | Trust anchors | `cert_*` on `SAMLProvider`, `IAMOIDCProvider.p_Url`, `KeyPair.p_KeyType`, `Route53HostedZone.p_dnssec_*`, DKIM selectors, Key Vault / KMS / GCP SA keys — all graph facts |
+| 5 | Time to swap cost | `tls_terminator` → self-fixable (IaC/console) vs vendor-waits; HCP Terraform workspace presence → hours vs days; sizes from background.md |
+
+**Fact provenance** (property `*_source`): `measured` = Tolmo's own handshake
+(TLS probe, DNS lookup) with a `_checked_at` timestamp; `config` = read from
+the provider's configuration API, fresh as of the node's last crawl;
+`derived` = copied or defaulted. Two shapes of `derived` today:
+
+- **Inherited from a wildcard sibling** (`Domain`): `tls_source=derived`
+  with `tls_inherited_from=<siblingFQDN>` naming the probed sibling whose
+  measurement was copied. Cite the sibling FQDN in the report so the
+  inheritance is auditable.
+- **Vendor default** (`GCPSslCertificate`, Google-MANAGED): `key_source=derived`
+  with no inherited-from marker; the key alg/size (RSA 2048) is Google's
+  issuance default, not a parsed PEM. Confirm before citing in the report.
+
+Label `measured` and `config` facts **[M]** (both are an authoritative
+reading); label `derived` facts **[D]** and say where they came from. A
+`config` TLS policy describes what the server *offers*, not what a client
+gets — pair it with a probe when the question needs the negotiated value.
+
+**Interpretation**:
+- `p_tls_pq_kex` absent on a node with `p_tls_source` ⇒ "PQ not enabled
+  here" (a finding, not a gap). `p_tls_pq_kex` is positive-only.
+- `p_tls_pq_kex=true` ⇒ hybrid or pure ML-KEM is enabled.
+- `tls_source=derived` with `tls_inherited_from` ⇒ the number is the sibling's;
+  the host itself was not probed.
+- `key_source=derived` on `GCPSslCertificate` ⇒ Google-issued default; confirm
+  before citing.
+- **When to re-probe**: only when the question needs a `measured` fact and
+  the graph says `derived`, or when a `config` TLS policy is suspected stale.
+
 Every command is read-only. `$ORG` is your org slug. One Cypher statement per
 call, always with `--intent`. Add `--json` and parse with `jq`/Python when you
 script: the table view sorts columns alphabetically, not in `RETURN` order.
@@ -43,20 +86,17 @@ NULL`: it is a **positive-only** fact, set to `true` only when Tolmo has
 confirmed PQ key exchange is on. Absent `p_tls_pq_kex` on a node that has a
 `p_tls_source` means **not enabled** (today this is most GCP SSL policies
 and most Azure TLS configs: PQ is opt-in or not yet offered), not "unknown".
-For other facts, absent on a node with no `*_source` is unknown.
-`<family>_source` says how Tolmo knows:
-`measured` (Tolmo's own handshake, with `_checked_at`), `config` (read from
-the provider's configuration, fresh as of the node's last crawl), or
-`derived`. Label `measured` facts **[M]**; label `config` facts **[M]** too
-(they are an API reading), but say a policy describes what the server
-*offers*, not what a client gets.
+For other facts, absent on a node with no `*_source` is unknown. See the
+"Fact provenance" block at the top of this file for the `measured | config
+| derived` vocabulary and what `derived` means on `Domain` (wildcard sibling,
+with `tls_inherited_from`) vs `GCPSslCertificate` (Google-managed default).
 
 Which nodes carry what (the facts appear after each integration's next
 crawl; a node type with no facts yet means "not crawled since", not "no"):
 
 | Node | Facts | Status |
 |---|---|---|
-| `Domain` | measured `tls_version/cipher/group/pq_kex` + `cert_*` of the served leaf, from Tolmo's HTTPS check | verified |
+| `Domain` | measured `tls_version/cipher/group/pq_kex` + `cert_*` of the served leaf, from Tolmo's HTTPS check; `derived` with `tls_inherited_from=<siblingFQDN>` on wildcard-matched siblings (#10302) | verified |
 | `ELBv2Listener` | `tls_*` config from `SslPolicy` (+ `tls_terminator` `alb`/`nlb`); edge `USES_CERTIFICATE` → `ACMCertificate` | verified |
 | `ACMCertificate` | `key_*` (algorithm, size, signature, expiry, issuer) | verified |
 | `SAMLProvider` | `cert_*` of the signing certificate + `cert_` set aggregates | verified |
@@ -64,7 +104,8 @@ crawl; a node type with no facts yet means "not crawled since", not "no"):
 | `APIGatewayDomainName`, `APIGatewayRestAPI` | `tls_*` config from `SecurityPolicy` | unverified |
 | `CloudflareZone` | `tls_min_version`, `tls_pq_kex`, `ssl_mode`, `tls13_mode`, `origin_pq_mode`, `dnssec_*` | unverified |
 | `GCPTargetProxy`, `GCPSslPolicy` | `tls_*` config (`postQuantumKeyExchange`, min version, FIPS); terminator `gcp-lb` | verified |
-| `GCPServiceAccountKey`, `GCPKMSCryptoKey(Version)`, `GCPCertificate`, `GCPSslCertificate` | `key_*` | verified (`GCPSslCertificate` `key_*` is a known gap today — PEM not yet parsed; fix in flight on sibling branch `feature/pq-gcp-azure-gaps`) |
+| `GCPServiceAccountKey`, `GCPKMSCryptoKey(Version)`, `GCPCertificate` | `key_*` | verified |
+| `GCPSslCertificate` | `key_*` — `measured` from the PEM when parsable; `derived` (RSA 2048, PQ-unsafe) inferred from Google-MANAGED issuance default (#10301) | verified |
 | `AzureResource` | App Gateway, Front Door (incl. `tls_pq_kex`), App Service: `tls_*` (flattened, top-level `p_tls_*`, not inside `p_properties`); Storage, SQL, Cosmos DB, Redis, Event Hubs, Service Bus: `tls_min_version`; Key Vault keys: `key_*` | verified |
 
 ```bash
