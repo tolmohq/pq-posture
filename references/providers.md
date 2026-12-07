@@ -43,7 +43,7 @@ Non-table reads still worth running per provider:
 
 - **aws** — listener protocol/port counts (SSH 22, raw TCP, plaintext HTTP); S3/EBS/RDS at-rest encryption; IAM Roles Anywhere trust anchors and ACM Private CA (`query -- aws rolesanywhere list-trust-anchors`, `acm-pca list-certificate-authorities`); site-to-site and Client VPN IKE proposals; Transfer Family SFTP/SSH `SecurityPolicyName`.
 - **cloudflare** — live settings fallback through `query cloudflare /client/v4/zones/$ZID/settings/...`, `cache/origin_post_quantum_encryption`, `dnssec`; Tunnels/WARP via `/accounts/$ACCT/cfd_tunnel`.
-- **gcp** — live SA keys, KMS, SSL policies via `query gcp /iam.googleapis.com/...`, `/cloudkms.googleapis.com/...`, `/compute.googleapis.com/.../sslPolicies` (403 = API disabled).
+- **gcp** — live SA keys, KMS, SSL policies via `query gcp /iam.googleapis.com/...`, `/cloudkms.googleapis.com/...`, `/compute.googleapis.com/.../sslPolicies`. A 403 "API has not been used ... or it is disabled" means the API is off; any other 403 is a missing role on the connected service account — keep the result unknown and list the API or role under "Not covered", do not treat it as empty.
 - **azure** — Key Vault certificate details need the Key Vault Reader data-plane role (not requested by the integration); App registration federated credentials via `query azure` Graph API.
 - **digitalocean**, **ovh** — load balancer TLS and certificates via graph / proxy (unverified).
 - **k8s** — Ingress TLS secrets, controller `ssl-ciphers`/`ssl-ecdh-curve`, cert-manager `Issuer`/`ClusterIssuer` key alg, service-mesh mTLS roots (unverified).

@@ -33,9 +33,16 @@ reading); label `derived` facts **[D]** and say where they came from. A
 gets — pair it with a probe when the question needs the negotiated value.
 
 **Interpretation**:
-- `p_tls_pq_kex` absent on a node with `p_tls_source` ⇒ "PQ not enabled
-  here" (a finding, not a gap). `p_tls_pq_kex` is positive-only.
 - `p_tls_pq_kex=true` ⇒ hybrid or pure ML-KEM is enabled.
+- `p_tls_pq_kex=false` (explicit) ⇒ known negative: a predefined Azure
+  AppGateway/Front Door policy, a GCP policy with `postQuantumKeyExchange`
+  `DEFERRED`, or a Cloudflare zone without TLS 1.3.
+- `p_tls_pq_kex` absent on a node with `p_tls_source` ⇒ **unknown**, not
+  "not enabled". `ClassifyGCPSSLPolicy` leaves PQ absent for `DEFAULT`
+  policies during Google's rollout; Azure data services (Storage, SQL,
+  Cosmos DB, Redis, Event Hubs, Service Bus) carry only `tls_min_version`
+  and no PQ decision. Treat absent as a measurement gap: probe a
+  representative host, or record it under "Not covered".
 - `tls_source=derived` with `tls_inherited_from` ⇒ the number is the sibling's;
   the host itself was not probed.
 - `key_source=derived` on `GCPSslCertificate` ⇒ Google-issued default; confirm
@@ -334,8 +341,11 @@ tolmo --org $ORG cypher --intent "GCP service-account keys, KMS keys and certifi
   "MATCH (n:GraphNode) WHERE n.resourceType IN ['GCPServiceAccountKey','GCPKMSCryptoKey','GCPKMSCryptoKeyVersion','GCPCertificate','GCPSslCertificate'] RETURN n.resourceType AS t, n.p_key_alg AS alg, n.p_key_size AS bits, n.p_key_pq_safe AS pqSafe, n.p_key_not_after AS notAfter, count(*) AS c ORDER BY t"
 ```
 A GCP project with almost no nodes usually has the Cloud Asset API disabled.
-The proxy (403 "API has not been used ... or it is disabled" means nothing
-is there either):
+The proxy (a 403 "API has not been used ... or it is disabled" means the
+API is off; a 403 without that message means the connected service account
+lacks the role — the resources may exist, you just cannot read them. Keep
+these results unknown and record the API or role needed under "Not covered";
+do not treat them as empty):
 
 ```bash
 tolmo --org $ORG cypher --intent "Get GCP project ids" "MATCH (p:GraphNode {resourceType:'GCPProject'}) RETURN p.p_projectId AS pid"
