@@ -151,7 +151,7 @@ tolmo --org $ORG cypher --intent "Count current resolved hostnames to decide whe
 
 ```bash
 tolmo --org $ORG cypher --json --intent "List current resolved hostnames with Tolmo's measured TLS facts" \
-  "MATCH (d:GraphNode {resourceType:'Domain'}) WHERE d.p_lifecycle_status='current' AND d.p_dns_status='resolved' RETURN d.p_fqdn AS fqdn, d.p_cname AS cname, d.p_web_status AS web, d.p_environment AS env, d.p_tls_version AS tlsVer, d.p_tls_group AS grp, d.p_tls_pq_kex AS pq, d.p_tls_checked_at AS checked, d.p_cert_key_alg AS certAlg, d.p_cert_key_size AS certBits, d.p_cert_issuer AS issuer, d.p_cert_not_after AS certNotAfter ORDER BY fqdn SKIP 0 LIMIT 1000"
+  "MATCH (d:GraphNode {resourceType:'Domain'}) WHERE d.p_lifecycle_status='current' AND d.p_dns_status='resolved' RETURN d.p_fqdn AS fqdn, d.p_cname AS cname, d.p_web_status AS web, d.p_environment AS env, d.p_tls_version AS tlsVer, d.p_tls_min_version AS tlsMin, d.p_tls_group AS grp, d.p_tls_pq_kex AS pq, d.p_tls_checked_at AS checked, d.p_cert_key_alg AS certAlg, d.p_cert_key_size AS certBits, d.p_cert_issuer AS issuer, d.p_cert_not_after AS certNotAfter ORDER BY fqdn SKIP 0 LIMIT 1000"
 ```
 These facts come from Tolmo's own HTTPS check of each host, so you do not
 need to probe hosts that have them. `pq = false` means a client offering
@@ -162,8 +162,6 @@ only the gaps with `scripts/pq-probe.sh`:
 - hosts that are not websites (`web` `unreachable`): TLS tunnels, relays,
   mail and SSH endpoints; their load balancer listener usually has config
   facts (below),
-- the minimum TLS version (`Domain` has no `tls_min_version` yet: the probe's
-  `tls12` column answers it),
 - vendor APIs you call (they are not your `Domain` nodes).
 SQL equivalent: `tolmo --org $ORG sql "SELECT fqdn, cname, dns_status, web_status FROM domains WHERE lifecycle_status='current' AND dns_status='resolved'"`.
 
@@ -193,7 +191,7 @@ TLS listeners with their policy classified (`tls_pq_kex`, `tls_min_version`,
 
 ```bash
 tolmo --org $ORG cypher --json --intent "List TLS/HTTPS listeners with PQ key exchange, minimum TLS and certificate key" \
-  "MATCH (l:GraphNode {resourceType:'ELBv2Listener'}) WHERE l.p_tls_source IS NOT NULL OPTIONAL MATCH (l)-[:GRAPH_EDGE {type:'ATTACHED_TO'}]->(lb:GraphNode) OPTIONAL MATCH (l)-[:GRAPH_EDGE {type:'USES_CERTIFICATE'}]->(c:GraphNode) RETURN l.accountId AS acct, lb.p_LoadBalancerName AS lb, lb.p_DNSName AS dns, l.p_Port AS port, l.p_Protocol AS proto, l.p_SslPolicy AS policy, l.p_tls_terminator AS term, l.p_tls_pq_kex AS pq, l.p_tls_min_version AS minv, l.p_tls_fips AS fips, collect(DISTINCT c.p_key_alg + '-' + toString(c.p_key_size)) AS certKeys"
+  "MATCH (l:GraphNode {resourceType:'ELBv2Listener'}) WHERE l.p_tls_source IS NOT NULL OPTIONAL MATCH (l)-[:GRAPH_EDGE {type:'ATTACHED_TO'}]->(lb:GraphNode) OPTIONAL MATCH (l)-[:GRAPH_EDGE {type:'USES_CERTIFICATE'}]->(c:GraphNode) RETURN l.accountId AS acct, lb.p_LoadBalancerName AS lb, lb.p_DNSName AS dns, l.p_Port AS port, l.p_Protocol AS proto, l.p_SslPolicy AS policy, l.p_tls_terminator AS term, l.p_tls_pq_kex AS pq, l.p_tls_min_version AS minv, l.p_tls_fips AS fips, collect(DISTINCT c.p_key_alg + '-' + toString(c.p_key_size)) AS certKeys ORDER BY acct, lb, port SKIP 0 LIMIT 1000"
 ```
 A listener with `p_SslPolicy` but no `tls_pq_kex` has a policy name Tolmo's
 classifier does not know yet: read the name (PQ policies contain `-PQ-`, e.g.
@@ -266,7 +264,7 @@ DynamoDB is always encrypted at rest (AWS-owned key if no `SSEDescription`).
 
 ```bash
 tolmo --org $ORG cypher --intent "List ACM certificate keys, signature, expiry and what uses them" \
-  "MATCH (n:GraphNode {resourceType:'ACMCertificate'}) RETURN n.p_DomainName AS name, n.p_key_alg AS alg, n.p_key_size AS bits, n.p_key_sig_alg AS sig, n.p_key_pq_safe AS pqSafe, n.p_key_issuer AS issuer, n.p_key_not_after AS notAfter, n.p_Type AS type, n.p_InUseBy AS inUse"
+  "MATCH (n:GraphNode {resourceType:'ACMCertificate'}) RETURN n.p_DomainName AS name, n.p_key_alg AS alg, n.p_key_size AS bits, n.p_key_sig_alg AS sig, n.p_key_pq_safe AS pqSafe, n.p_key_issuer AS issuer, n.p_key_not_after AS notAfter, n.p_Type AS type, n.p_InUseBy AS inUse ORDER BY name SKIP 0 LIMIT 1000"
 ```
 ```bash
 tolmo --org $ORG cypher --intent "List EC2 key pair types (SSH trust anchors)" \
